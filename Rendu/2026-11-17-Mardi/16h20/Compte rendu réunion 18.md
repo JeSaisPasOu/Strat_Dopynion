@@ -59,9 +59,9 @@ Note brute :
 
 | Action | Responsable | Échéance |
 | :--- | :--- | :--- |
-| Stabiliser le déploiement et corriger les problèmes de mise à jour du code dans l'API | Adam Alves / Guillaume Befre | Demain matin |
+| Stabiliser le déploiement et corriger les problèmes de mise à jour du code dans l'API | Adam Alves / Guillaume Befre | Prochaine séance |
 | Récupérer et compiler les statistiques des parties dès que les données seront disponibles (déblocage de l'analyse) | Adam Alves | Dès disponibilité des stats |
-| Auditer l'historique des parties pour évaluer la rentabilité des cartes actuelles et ajuster le pool prioritaire | Pierre Dejean / Erwan Menard | Demain |
+| Auditer l'historique des parties pour évaluer la rentabilité des cartes actuelles et ajuster le pool prioritaire | Pierre Dejean / Erwan Menard | Prochaine séance |
 | Concevoir des modificateurs de poids contextuels selon les situations de jeu rencontrées | Pierre Dejean / Erwan Menard | Prochaine séance |
 | Compte rendu avant et après réunion | Erwan Menard | Au fur et à mesure |
 | Avancement cahier des charges | Guillaume Befre / Erwan Menard | Au fur et à mesure |
