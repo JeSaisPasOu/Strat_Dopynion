@@ -1,4 +1,4 @@
-"""Achats de Toulousain V5, classés par le moteur central strategie.py."""
+"""Achats de Toulousain V8, classés par le moteur central strategie.py."""
 from dataclasses import replace
 from dopynion.data_model import CardName
 from strategie import (CARTES_STRATEGIE, Contexte, cout as cout_carte,
@@ -40,7 +40,7 @@ def priorites_achat(stock, *, achats=None, gains=None, trashed=None,
         return value + 0.45 * max(0,meilleur_second)
 
     return [c for c in sorted(candidates,key=valeur_totale,reverse=True)
-            if valeur_achat(c,ctx) >= 20]
+            if valeur_achat(c,ctx) > 0]
 
 
 def achat(main, carte, stock, *, monnaie_disponible=0, achats_restants=1):

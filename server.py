@@ -1,4 +1,4 @@
-"""API Dopynion Toulousain V7 : mêmes routes, décisions contextuelles, état SQLite.
+"""API Dopynion Toulousain V8 : règles réunion 19 (Colonie, piles x5, 4 nouvelles cartes).
 
 Le moteur n'expose pas forcément le deck intégral ; les comptes sont estimés.
 Définir TOULOUSAIN_STATE_DB pour placer la base sur un disque persistant Alwaysdata.
@@ -25,12 +25,13 @@ from reaction import (
     confirmer_defausse, choisir_defausse, confirmer_destruction,
     choisir_destruction, choisir_carte_recue,
     sauter_reception_en_main, choisir_monnaie_a_detruire,
+    preparer_plan_artificer,
 )
 from strategie import Contexte, carte, nombre, quantites
 
 logger = logging.getLogger('toulousain')
 logging.basicConfig(level=logging.INFO)
-app = FastAPI(title='Toulousain test - Dopynion V7')
+app = FastAPI(title='Toulousain test - Dopynion V8')
 DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
     str(Path(__file__).with_name('toulousain_etat.sqlite3'))))
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
@@ -66,6 +67,10 @@ def _new_state():
         'events': [], 'hirelings_jouees': 0,
         'pending_moneylender': False, 'moneylender_paid': False,
         'pending_confirmed_trash': None, 'provinces_initiales': None,
+        # V8 : stock initial (piles vides + vitesse de vidage), écart de score,
+        # carte Action en cours de résolution et plan du Maître artisan.
+        'stock_initial': {}, 'ecart_score': None,
+        'resolution': None, 'plan_artificer': None,
     }
 
 
@@ -128,7 +133,17 @@ def _compter(state, champ, c, incr=1):
 def _contexte(state, *, main=None, stock=None, player_count=None) -> Contexte:
     supply = quantites(stock) if stock is not None else _decodage(state.get('piles'))
     hand = quantites(main) if main is not None else {}
+    initial = _decodage(state.get('stock_initial'))
+    # Le moteur RETIRE les piles vides du stock envoyé : une pile vide est une
+    # pile vue au départ et absente (ou à 0) maintenant.
+    if initial:
+        vides = sum(1 for c in initial if nombre(supply, c) == 0)
+    else:
+        vides = sum(1 for v in supply.values() if int(v) == 0)
+    ecart = state.get('ecart_score')
     return Contexte(
+        stock_initial=initial,
+        score_relatif_connu=None if ecart is None else float(ecart),
         tour=max(1,int(state.get('turn',1))),
         stock=supply,
         main=hand,
@@ -141,7 +156,7 @@ def _contexte(state, *, main=None, stock=None, player_count=None) -> Contexte:
             int(state.get('provinces_initiales') or 0)
             - nombre(supply, carte('PROVINCE'))
             - int(state.get('purchased',{}).get('PROVINCE',0))),
-        piles_vides=sum(1 for v in supply.values() if int(v)==0),
+        piles_vides=vides,
         joueurs_actifs=int(player_count or state.get('joueurs_actifs',2)),
         actions=int(state.get('actions',1)),
         achats_restants=int(state.get('buys',1)),
@@ -157,8 +172,13 @@ def _mesurer_stock(state,stock):
         compte = nombre(quantites(stock), carte('PROVINCE'))
         if compte > 0:
             state['provinces_initiales'] = compte
-    # Ne pas inventer une pile épuisée si elle disparaît d'un snapshot partiel.
-    state['piles']={_nom(k):int(v) for k,v in quantites(stock).items()}
+    actuel = {_nom(k): int(v) for k, v in quantites(stock).items()}
+    initial = state.setdefault('stock_initial', {}) or {}
+    for k, v in actuel.items():
+        if v > int(initial.get(k, 0)):
+            initial[k] = v
+    state['stock_initial'] = initial
+    state['piles'] = actuel
 
 
 def _mesurer_main(state,main):
@@ -182,10 +202,29 @@ def _player(game):
     return hands[0] if len(hands)==1 else None
 
 
+def _ecart_score(game, player):
+    """Notre score moins le meilleur score adverse (scores publics)."""
+    try:
+        autres = [int(p.score) for p in game.players if p is not player
+                  and not getattr(p, 'eliminated', False)]
+        if not autres:
+            return None
+        return int(player.score) - max(autres)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def _joueurs(game):
     players=list(getattr(game,'players',None) or [])
     return max(2,sum(1 for p in players if not any(
         getattr(p,x,None) is True for x in ('eliminated','is_eliminated','out'))))
+
+
+def _carte_decision(decision):
+    try:
+        return CardName(decision.split()[-1])
+    except (ValueError, IndexError, AttributeError):
+        return None
 
 
 def _extraire_carte(payload):
@@ -241,7 +280,7 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
-    return "<html><body><h1>Toulousain test - Dopynion V7</h1><a href='/docs'>API</a></body></html>"
+    return "<html><body><h1>Toulousain test - Dopynion V8</h1><a href='/docs'>API</a></body></html>"
 
 
 @app.get('/name')
@@ -261,7 +300,8 @@ def start_turn(game_id:GameIdDependency)->DopynionResponseStr:
         s['turn']=int(s.get('turn',0))+1
         s.update(actions=1,buys=1,bonus_money=0,money_remaining=None,
                  pending_moneylender=False,moneylender_paid=False,
-                 pending_confirmed_trash=None)
+                 pending_confirmed_trash=None,resolution=None,plan_artificer=None,
+                 phase_achat=False)
     _transition(game_id,change)
     return DopynionResponseStr(game_id=game_id,decision='OK')
 
@@ -276,10 +316,14 @@ def play(game:Game,game_id:GameIdDependency)->DopynionResponseStr:
     stock=game.stock
     def change(s):
         s['joueurs_actifs']=_joueurs(game)
+        s['ecart_score']=_ecart_score(game,player)
+        s['resolution']=None
+        s['plan_artificer']=None
         _mesurer_stock(s,stock)
         _mesurer_main(s,main)
         ctx=_contexte(s,main=main,stock=stock)
-        selection=choisir_action(main,ctx)
+        # Après un premier achat, le moteur est en phase Achat : plus d'ACTION.
+        selection=None if s.get('phase_achat') else choisir_action(main,ctx)
         if selection is not None and int(s['actions'])>0:
             s['actions']=max(0,int(s['actions'])-1+selection.actions)
             s['buys']+=selection.buys
@@ -292,6 +336,8 @@ def play(game:Game,game_id:GameIdDependency)->DopynionResponseStr:
                 s['hirelings_jouees'] = int(s.get('hirelings_jouees',0)) + 1
             # Encore en phase Actions : le budget n'a normalement pas été figé.
             s['money_remaining']=None
+            # Carte en cours : les hooks suivants (défausse / écart) en dépendent.
+            s['resolution']=_nom(carte_jouee) if (carte_jouee:=_carte_decision(selection.decision)) else None
             event=_evenement(s,'ACTION',selection.decision.split()[-1])
             _log_decision(game_id,event)
             return selection.decision
@@ -308,6 +354,7 @@ def play(game:Game,game_id:GameIdDependency)->DopynionResponseStr:
                 if cmd:
                     s['money_remaining']=max(0,budget-cout_carte(target))
                     s['buys']-=1
+                    s['phase_achat']=True
                     _compter(s,'purchased',target)
                     event=_evenement(s,'BUY',target)
                     _log_decision(game_id,event)
@@ -328,8 +375,24 @@ def confirm_discard_card_from_hand(game_id:GameIdDependency,
     decision_input:CardNameAndHand)->DopynionResponseBool:
     card=_extraire_carte(decision_input)
     hand=list(getattr(decision_input,'hand',None) or [])
-    return DopynionResponseBool(game_id=game_id,decision=_transition(game_id,
-       lambda s: confirmer_defausse(card,hand,contexte=_contexte(s,main=_cards(hand)))))
+    def change(s):
+        ctx=_contexte(s,main=_cards(hand))
+        if s.get('resolution')=='ARTIFICER':
+            # Maître artisan : le 1er appel reçoit la main complète -> plan.
+            if s.get('plan_artificer') is None:
+                plan,cible=preparer_plan_artificer(hand,contexte=ctx,
+                    bonus_money=int(s.get('bonus_money',0)))
+                s['plan_artificer']={'defausse':{_nom(k):v for k,v in plan.items()},
+                                     'cible':_nom(cible) if cible else None}
+                _evenement(s,'PLAN_ARTIFICER',cible)
+            reste=s['plan_artificer']['defausse']
+            k=_nom(card) if card is not None else None
+            if k and int(reste.get(k,0))>0:
+                reste[k]=int(reste[k])-1
+                return True
+            return False
+        return confirmer_defausse(card,hand,contexte=ctx)
+    return DopynionResponseBool(game_id=game_id,decision=_transition(game_id,change))
 
 
 class _cards:
@@ -367,7 +430,8 @@ def trash_card_from_hand(game_id:GameIdDependency,
     decision_input:Hand)->DopynionResponseCardName:
     hand=list(decision_input.hand)
     def change(s):
-        card=choisir_destruction(hand,contexte=_contexte(s,main=_cards(hand)))
+        card=choisir_destruction(hand,contexte=_contexte(s,main=_cards(hand)),
+            renouvellement=s.get('resolution')=='REMAKE')
         if hand:
             _compter_destruction(s,card)
             _confirmer_monnaie_preteur(s,card)

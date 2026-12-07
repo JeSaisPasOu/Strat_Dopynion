@@ -1,8 +1,9 @@
-"""Réactions V5 : même moteur de valeur que les achats et les actions."""
+"""Réactions V8 : même moteur de valeur que les achats et les actions."""
 from dataclasses import replace
 from strategie import (Contexte, TRESORS, VICTOIRES, ACTIONS_CONNUES, carte,
                        argent, valeur_action, valeur_achat, valeur_conservation,
-                       valeur_destruction, valeur_gain, seuil_cuivre, nombre, cout)
+                       valeur_destruction, valeur_gain, valeur_remake,
+                       plan_artificer, seuil_cuivre, nombre, cout)
 
 
 def contexte_defaut(main=(), **kwargs):
@@ -35,10 +36,14 @@ def confirmer_destruction(carte_choisie, *, achats=None, trashed=None, tour=1,
     return carte_choisie is not None and valeur_destruction(carte_choisie,ctx)>0
 
 
-def choisir_destruction(main, *, tour=1, achats=None, trashed=None, contexte=None):
+def choisir_destruction(main, *, tour=1, achats=None, trashed=None, contexte=None,
+                        renouvellement=False):
     if not main: return carte('COPPER')
     ctx=contexte or Contexte(tour=tour, achats=achats or {}, detruits=trashed or {},
                             main={c: main.count(c) for c in set(main)})
+    if renouvellement:
+        # Renouvellement : écarter puis recevoir une carte coûtant EXACTEMENT +1.
+        return max(main, key=lambda c: valeur_remake(c, ctx))
     # L'arbitre donne une liste légale. On minimise la perte si on est forcé.
     return max(main, key=lambda c: valeur_destruction(c,ctx))
 
@@ -72,3 +77,8 @@ def choisir_monnaie_a_detruire(monnaies, *, tour=1, contexte=None):
     # Mine : privilégie Argent -> Or si la liste donnée par le moteur l'autorise.
     return max(monnaies, key=lambda c: (c==carte('SILVER'),
                                          valeur_destruction(c,ctx)))
+
+
+def preparer_plan_artificer(main, *, contexte, bonus_money=0):
+    """Maître artisan : (cartes à défausser, carte visée) pour la main donnée."""
+    return plan_artificer(list(main), contexte, bonus_money)
