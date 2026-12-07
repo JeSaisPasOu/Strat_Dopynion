@@ -35,6 +35,9 @@ app = FastAPI(title='Toulousain test - Dopynion V8')
 DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
     str(Path(__file__).with_name('toulousain_etat.sqlite3'))))
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
+# Journal des parties (V8.1) : protège la route /journal si la variable est définie.
+JOURNAL_TOKEN = os.environ.get('TOULOUSAIN_JOURNAL_TOKEN')
+VERSION_BOT = 'V8'
 
 
 class DopynionResponseBool(BaseModel):
@@ -71,6 +74,9 @@ def _new_state():
         # carte Action en cours de résolution et plan du Maître artisan.
         'stock_initial': {}, 'ecart_score': None,
         'resolution': None, 'plan_artificer': None,
+        # Journal : une entrée par tour, enregistrée en base à /end_game.
+        'journal': [], 'debut': datetime.now(timezone.utc).isoformat(),
+        'royaume': None, 'joueurs': None,
     }
 
 
@@ -87,6 +93,60 @@ def _log_decision(game_id: str, event: dict):
         logger.warning('Impossible d\'écrire les statistiques',exc_info=True)
 
 
+def _entree_tour(s):
+    """Entrée du journal pour le tour en cours (créée au premier /play du tour)."""
+    journal = s.setdefault('journal', [])
+    tour = int(s.get('turn', 0))
+    if not journal or journal[-1].get('t') != tour:
+        journal.append({'t': tour, 'a': [], 'b': []})
+    return journal[-1]
+
+
+def _journaliser_play(s, game, player, main, ctx, decision):
+    """Note la main, l'horizon estimé, les scores et la décision prise."""
+    try:
+        e = _entree_tour(s)
+        if 'main' not in e:
+            e['main'] = {_nom(k): int(v) for k, v in quantites(main).items() if int(v)}
+            e['horizon'] = round(float(ctx.tours_restants), 1)
+            e['vides'] = int(ctx.piles_vides)
+            e['scores'] = {str(p.name): int(p.score) for p in game.players}
+            e['moi'] = int(player.score)
+            e['deck'] = int(ctx.taille)
+        if s.get('royaume') is None:
+            s['royaume'] = sorted(_nom(k) for k in quantites(game.stock))
+            s['joueurs'] = [str(p.name) for p in game.players]
+        verbe, _, nom = decision.partition(' ')
+        if verbe == 'ACTION':
+            e['a'].append(nom)
+        elif verbe == 'BUY':
+            e['b'].append(nom)
+            e.setdefault('argent', int(s.get('money_remaining') or 0) + cout_carte(CardName(nom)))
+        elif 'argent' not in e:
+            e['argent'] = int(s.get('money_remaining') or 0)
+    except Exception:  # le journal ne doit jamais bloquer une décision
+        logger.warning('Journal : entrée ignorée', exc_info=True)
+
+
+def _resume_partie(game_id, s):
+    """Résumé enregistré à /end_game (None si la partie n'a pas été jouée)."""
+    journal = s.get('journal') or []
+    if not journal:
+        return None
+    dernier = next((e for e in reversed(journal) if 'scores' in e), {})
+    return {
+        'id': game_id, 'version': VERSION_BOT,
+        'debut': s.get('debut'), 'fin': datetime.now(timezone.utc).isoformat(),
+        'joueurs': s.get('joueurs'), 'nb_joueurs': len(s.get('joueurs') or []) or None,
+        'royaume': s.get('royaume'), 'tours': int(s.get('turn', 0)),
+        # Scores connus au début de notre DERNIER tour (pas forcément finaux).
+        'derniers_scores': dernier.get('scores'),
+        'achats': s.get('purchased'), 'gains': s.get('gained'),
+        'detruits': s.get('trashed'), 'journal': journal,
+        'evenements': s.get('events'),
+    }
+
+
 def _transition(game_id, func, *, fresh=False, remove=False):
     """Transaction par partie, persistante et sérialisée même entre workers.
 
@@ -96,11 +156,17 @@ def _transition(game_id, func, *, fresh=False, remove=False):
     DATABASE.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(DATABASE, timeout=5, isolation_level=None) as db:
         db.execute('CREATE TABLE IF NOT EXISTS parties (id TEXT PRIMARY KEY, etat TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS journal_parties (id TEXT PRIMARY KEY, '
+                   'fin TEXT NOT NULL, donnees TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT etat FROM parties WHERE id=?', (game_id,)).fetchone()
         state = _new_state() if fresh or row is None else json.loads(row[0])
         result = func(state)
         if remove:
+            resume = _resume_partie(game_id, state)
+            if resume is not None:
+                db.execute('INSERT OR REPLACE INTO journal_parties(id,fin,donnees) VALUES(?,?,?)',
+                           (game_id, resume['fin'], json.dumps(resume, ensure_ascii=False)))
             db.execute('DELETE FROM parties WHERE id=?', (game_id,))
         else:
             db.execute('INSERT INTO parties(id,etat) VALUES(?,?) '
@@ -267,7 +333,7 @@ def _evenement(state,category,card=None):
     event={'tour':state.get('turn',0),'type':category}
     if card is not None: event['carte']=_nom(card)
     state.setdefault('events',[]).append(event)
-    state['events']=state['events'][-150:]
+    state['events']=state['events'][-400:]
     return event
 
 
@@ -281,6 +347,26 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 @app.get('/',response_class=HTMLResponse)
 def root():
     return "<html><body><h1>Toulousain test - Dopynion V8</h1><a href='/docs'>API</a></body></html>"
+
+
+@app.get('/journal')
+def journal(token: str | None = None, depuis: str | None = None, limite: int = 500):
+    """Télécharge le journal des parties terminées (JSON), les plus récentes d'abord.
+
+    Si TOULOUSAIN_JOURNAL_TOKEN est défini, il faut passer ?token=... .
+    `depuis` : date ISO (ex. 2026-12-07) pour ne prendre que les parties récentes.
+    """
+    if JOURNAL_TOKEN and token != JOURNAL_TOKEN:
+        return JSONResponse(status_code=403, content={'message': 'token invalide'})
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DATABASE, timeout=5) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS journal_parties (id TEXT PRIMARY KEY, '
+                   'fin TEXT NOT NULL, donnees TEXT NOT NULL)')
+        rows = db.execute('SELECT donnees FROM journal_parties WHERE fin >= ? '
+                          'ORDER BY fin DESC LIMIT ?',
+                          (depuis or '', max(1, min(5000, int(limite))))).fetchall()
+    return {'joueur': 'Toulousain test', 'version': VERSION_BOT,
+            'parties': [json.loads(r[0]) for r in rows]}
 
 
 @app.get('/name')
@@ -360,7 +446,12 @@ def play(game:Game,game_id:GameIdDependency)->DopynionResponseStr:
                     _log_decision(game_id,event)
                     return cmd
         return 'END_TURN'
-    decision=_transition(game_id,change)
+    def change_et_journal(s):
+        decision=change(s)
+        _journaliser_play(s,game,player,main,
+            _contexte(s,main=main,stock=stock),decision)
+        return decision
+    decision=_transition(game_id,change_et_journal)
     return DopynionResponseStr(game_id=game_id,decision=decision)
 
 
