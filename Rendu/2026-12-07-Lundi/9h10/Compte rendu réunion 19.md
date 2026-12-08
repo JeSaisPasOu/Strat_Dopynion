@@ -7,7 +7,7 @@
 ## Informations générales
 
 - **Date :** 7 décembre 2026
-- **Heure réunion :** Matinée
+- **Heure réunion :** 9h10
 - **Lieu :** Ynov Campus Bordeaux
 - **Absents et excusés :** /
 - **Participants :**
