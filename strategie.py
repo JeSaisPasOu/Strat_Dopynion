@@ -1,4 +1,10 @@
-"""Moteur de décision commun de Toulousain V8 (règles de la réunion 19).
+"""Moteur de décision commun de Toulousain V9 (règles des réunions 19 et 22).
+
+Réunion 22 : Or maudit dans le deck de départ (remplace un Cuivre, vaut 3 mais
+donne une Malédiction quand il est dépensé), Récolte, Pie voleuse, Ville
+portuaire. Le moteur dépense l'Or maudit EN DERNIER : il ne coûte une
+Malédiction que si l'achat en a besoin, ce que le bot évalue à chaque achat.
+
 
 Changements de règles pris en compte :
   * piles Victoire (Domaine, Duché, Province, Colonie) et Malédictions x5 ;
@@ -69,6 +75,7 @@ PORT = carte('PORT')
 MAGPIE = carte('MAGPIE')
 HARVEST = carte('HARVEST')
 HIRELING = carte('HIRELING')
+CURSEDGOLD = carte('CURSEDGOLD')
 WITCH = carte('WITCH')
 CURSE = carte('CURSE')
 COPPER = carte('COPPER')
@@ -92,7 +99,7 @@ ACTIONS_CONNUES = unique(*CONTINUATIONS, CHAPEL, MINE, MONEYLENDER, REMODEL, REM
     carte('WORKSHOP'), carte('CHANCELLOR'), carte('WOODCUTTER'), FEAST)
 TERMINALES = tuple(c for c in ACTIONS_CONNUES if c not in CONTINUATIONS)
 VICTOIRES = unique(COLONY, PROVINCE, DUCHY, ESTATE, GARDENS, carte('FAIRGROUNDS'))
-TRESORS = unique(COPPER, SILVER, GOLD, PLATINUM, carte('CURSEDGOLD'))
+TRESORS = unique(COPPER, SILVER, GOLD, PLATINUM, CURSEDGOLD)
 CARTES_STRATEGIE = unique(*VICTOIRES, *TRESORS, *ACTIONS_CONNUES)
 MORTES = unique(*VICTOIRES, CURSE)
 
@@ -107,6 +114,12 @@ CROISSANCE_DECK = 1.15     # cartes ajoutées au deck par tour (moyenne)
 DUREE_COLONIE = 36         # durée a priori (tours) d'une partie avec Colonies
 DUREE_CLASSIQUE = 22       # durée a priori sans Colonie (ancienne règle)
 VALEUR_ACHAT_SUPP = 0.35   # pièces équivalentes d'un +1 Achat
+
+
+# Deck de départ : 6 Cuivres + 1 Or maudit (réunion 22) + 3 Domaines.
+# Si la bibliothèque ne connaît pas l'Or maudit : 7 Cuivres comme avant.
+DECK_DEPART = ({COPPER: 6, CURSEDGOLD: 1, ESTATE: 3} if CURSEDGOLD is not None
+               else {COPPER: 7, ESTATE: 3})
 
 
 def _nom(c: Any) -> str:
@@ -155,7 +168,7 @@ def quantites(obj) -> dict:
 # Cartes piochées par une action (la carte jouée quitte la main).
 _PIOCHE = {
     'LABORATORY': 2, 'MARKET': 1, 'VILLAGE': 1, 'PORT': 1, 'POACHER': 1,
-    'ARTIFICER': 1, 'MAGPIE': 1.4, 'DISTANTSHORE': 2, 'FARMINGVILLAGE': 1,
+    'ARTIFICER': 1, 'MAGPIE': 1.5, 'DISTANTSHORE': 2, 'FARMINGVILLAGE': 1,
     'SMITHY': 3, 'COUNCILROOM': 4, 'WITCH': 2, 'LIBRARY': 2.5, 'MARQUIS': 4.3,
     'HARVEST': 3, 'MAGNATE': 2, 'HIRELING': 1, 'SWAP': 1,
 }
@@ -260,8 +273,7 @@ class Contexte:
         if '_deck' in self.__dict__:
             return self.__dict__['_deck']
         cards = Counter()
-        cards[COPPER] = 7
-        cards[ESTATE] = 3
+        cards.update(DECK_DEPART)
         cards.update({k: int(v) for k, v in self.achats.items() if int(v) > 0})
         cards.update({k: int(v) for k, v in self.gains.items() if int(v) > 0})
         if PORT is not None and nombre(self.achats, PORT):
@@ -283,7 +295,7 @@ class Contexte:
         return nombre(self.deck, c)
 
     def acquis(self, c) -> int:
-        debut = 7 if c == COPPER else 3 if c == ESTATE else 0
+        debut = DECK_DEPART.get(c, 0)
         bonus = nombre(self.achats, c) if c == PORT else 0
         return max(0, debut + nombre(self.achats, c) + nombre(self.gains, c)
                    + bonus - nombre(self.detruits, c))
@@ -429,8 +441,15 @@ def apport_par_tirage(c, ctx: Contexte) -> tuple[float, float]:
     if nom == 'LABORATORY': v = p + 0.15
     elif nom == 'MARKET': v = p + 1 + achat
     elif nom == 'FESTIVAL': v = 2 + achat
-    elif nom in ('VILLAGE', 'PORT', 'FARMINGVILLAGE', 'MAGPIE', 'SWAP',
-                 'DISTANTSHORE', 'SMITHY', 'HARVEST', 'LIBRARY'):
+    elif nom == 'MAGPIE':
+        # +1 carte +1 action, puis la carte du dessus va en main si c'est un trésor.
+        part_tresor = ctx.tresors / ctx.taille
+        moy_tresor = ctx.monnaie_deck / max(1, ctx.tresors)
+        v = d + part_tresor * moy_tresor
+    elif nom == 'HARVEST':
+        v = d * noms_differents(ctx, 4)
+    elif nom in ('VILLAGE', 'PORT', 'FARMINGVILLAGE', 'SWAP',
+                 'DISTANTSHORE', 'SMITHY', 'LIBRARY'):
         v = p
     elif nom == 'POACHER':
         v = p + 1 - 0.35 * min(3, ctx.piles_vides)
@@ -468,6 +487,28 @@ def apport_par_tirage(c, ctx: Contexte) -> tuple[float, float]:
     else:
         v = 0.0
     return v, pv
+
+
+def noms_differents(ctx: Contexte, tirage: int = 4) -> float:
+    """Espérance du nombre de noms différents parmi `tirage` cartes du deck."""
+    n = ctx.taille
+    if n <= 0:
+        return 1.0
+    total = 0.0
+    for k in ctx.deck.values():
+        absent = 1.0
+        for i in range(min(tirage, n)):
+            absent *= max(0.0, (n - k - i) / (n - i))
+        total += 1 - absent
+    return max(1.0, total)
+
+
+def cout_malediction(ctx: Contexte) -> float:
+    """Perte (points, 10 = 1 PV) causée par une Malédiction de plus dans le deck."""
+    if nombre(ctx.stock, CURSE) <= 0 and ctx.stock:
+        return 0.0
+    n = ctx.tirages_restants()
+    return 10 * (1 + n * CONVERSION * ctx.densite)
 
 
 def valeur_ajout(c, ctx: Contexte) -> float:
@@ -515,11 +556,19 @@ def valeur_achat(c, ctx: Contexte) -> float:
             return float('-inf')
     if c == COPPER:
         return -10.0 if ctx.densite >= 0.95 else min(5.0, valeur_ajout(c, ctx))
+    score = _valeur_achat_brute(c, ctx)
+    if score != float('-inf') and _fin_si_achat(c, ctx):
+        # Cet achat termine la partie : on ne le fait que si on reste devant
+        # (vérifié plus haut), et alors c'est le meilleur coup possible.
+        ecart = ctx.score_relatif_connu
+        if ecart is not None and ecart + PV.get(c, 0) > 0:
+            score = max(score, 0.0) + 300
+    return score
+
+
+def _valeur_achat_brute(c, ctx: Contexte) -> float:
     if c in TRESORS or c in VICTOIRES:
-        score = valeur_ajout(c, ctx)
-        if c in VICTOIRES and _fin_si_achat(c, ctx):
-            score += 50  # achat qui termine la partie en tête
-        return score
+        return valeur_ajout(c, ctx)
 
     copies = ctx.acquis(c) if c == HIRELING else ctx.copies(c)
     if c == HIRELING:
@@ -596,7 +645,12 @@ def valeur_action(c, ctx: Contexte) -> float:
     if c == carte('LABORATORY'): score += 25
     if c == POACHER: score += 24
     if c == PORT: score += 20
-    if c == MAGPIE: score += 22
+    if c == MAGPIE:
+        score += 22
+        # Une Pie voleuse reçue peut vider sa pile (3e pile vide = fin).
+        if (ctx.piles_vides >= 2 and nombre(ctx.stock, MAGPIE) == 1
+                and ctx.score_relatif_connu is not None and ctx.score_relatif_connu <= 0):
+            return float('-inf')
     if c == carte('MARKET'): score += 18
     if c == carte('FESTIVAL'): score += 23
     if c == ARTIFICER:
@@ -617,7 +671,7 @@ def valeur_action(c, ctx: Contexte) -> float:
     elif c == carte('BANDIT'): score += 25
     elif c == carte('LIBRARY'): score += 6 * max(0, 7 - main_apres) * d - 2
     elif c == carte('SMITHY'): score += 18
-    elif c == HARVEST: score += 16
+    elif c == HARVEST: score += 6 * noms_differents(ctx, 4) * d - 2
     elif c == carte('MILITIA'): score += 17
     elif c == carte('FORTUNETELLER'): score += 16
     elif c == carte('COUNCILROOM'): score += 20
@@ -670,6 +724,9 @@ def valeur_destruction(c, ctx: Contexte) -> float:
         return -85.0 if ctx.puissance_main_moyenne < 6 else -35.0
     if c == GOLD: return -150.0
     if c == PLATINUM: return -200.0
+    if c == CURSEDGOLD:
+        # Utile pour atteindre un palier, mais chaque usage donne une Malédiction.
+        return 20.0 if ctx.economies_ameliorees >= 3 or ctx.tours_restants > 15 else -30.0
     if c in ACTIONS_CONNUES:
         return 8.0 if c in TERMINALES and ctx.copies(c) > 2 else -40.0
     return -30.0

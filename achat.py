@@ -1,8 +1,22 @@
-"""Achats de Toulousain V8, classés par le moteur central strategie.py."""
+"""Achats de Toulousain V9, classés par le moteur central strategie.py."""
 from dataclasses import replace
 from dopynion.data_model import CardName
-from strategie import (CARTES_STRATEGIE, Contexte, cout as cout_carte,
-                       nombre, quantites, argent, valeur_achat)
+from strategie import (CARTES_STRATEGIE, CURSEDGOLD, Contexte, cout as cout_carte,
+                       cout_malediction, nombre, quantites, argent, valeur_achat)
+
+
+def ors_maudits_utilises(main, budget, cout) -> int:
+    """Nombre d'Ors maudits que le moteur dépensera pour payer `cout`.
+
+    Le moteur paie avec les autres trésors et le bonus d'abord, l'Or maudit
+    en dernier : il n'est utilisé (et ne donne une Malédiction) que si besoin.
+    """
+    n = nombre(quantites(main) if not isinstance(main, dict) else main, CURSEDGOLD)
+    if n == 0 or CURSEDGOLD is None:
+        return 0
+    sans = int(budget) - n * argent(CURSEDGOLD)
+    manque = max(0, int(cout) - sans)
+    return min(n, -(-manque // max(1, argent(CURSEDGOLD))))
 
 
 def monnaie_en_main(main) -> int:
@@ -23,8 +37,16 @@ def priorites_achat(stock, *, achats=None, gains=None, trashed=None,
     )
     candidates = [c for c in CARTES_STRATEGIE if nombre(ctx.stock,c)>0 and cout_carte(c)<=ctx.budget]
 
+    penalite = cout_malediction(ctx) if nombre(ctx.main, CURSEDGOLD) else 0.0
+
+    def valeur_achat_payee(c, contexte):
+        value = valeur_achat(c, contexte)
+        if penalite and value != float('-inf'):
+            value -= penalite * ors_maudits_utilises(contexte.main, contexte.budget, cout_carte(c))
+        return value
+
     def valeur_totale(c):
-        value = valeur_achat(c,ctx)
+        value = valeur_achat_payee(c,ctx)
         if achats_restants < 2 or value==float('-inf'):
             return value
         restant = ctx.budget-cout_carte(c)
@@ -40,7 +62,7 @@ def priorites_achat(stock, *, achats=None, gains=None, trashed=None,
         return value + 0.45 * max(0,meilleur_second)
 
     return [c for c in sorted(candidates,key=valeur_totale,reverse=True)
-            if valeur_achat(c,ctx) > 0]
+            if valeur_achat_payee(c,ctx) > 0]
 
 
 def achat(main, carte, stock, *, monnaie_disponible=0, achats_restants=1):
