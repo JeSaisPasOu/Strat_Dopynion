@@ -32,7 +32,7 @@ from strategie import Contexte, carte, nombre, quantites
 
 logger = logging.getLogger('toulousain')
 logging.basicConfig(level=logging.INFO)
-app = FastAPI(title='Toulousain test - Dopynion V9')
+app = FastAPI(title='Toulousain - Dopynion V9')
 DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
     str(Path(__file__).with_name('toulousain_etat.sqlite3'))))
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
@@ -274,8 +274,7 @@ def _player(game):
     # La V4 prenait le premier joueur ayant une main non nulle, ce qui peut
     # désigner un adversaire si plusieurs mains sont présentes dans le modèle.
     for p in players:
-        # Nom réel côté arbitre : « [https://alves.alwaysdata.net/] Toulousain test (id) ».
-        if 'Toulousain test' in str(getattr(p,'name','')) and getattr(p,'hand',None) is not None:
+        if 'Toulousain' in str(getattr(p,'name','')) and getattr(p,'hand',None) is not None:
             return p
     hands=[p for p in players if getattr(p,'hand',None) is not None]
     return hands[0] if len(hands)==1 else None
@@ -359,7 +358,7 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
-    return "<html><body><h1>Toulousain test - Dopynion V9.2</h1><a href='/docs'>API</a></body></html>"
+    return "<html><body><h1>Toulousain - Dopynion V9.2</h1><a href='/docs'>API</a></body></html>"
 
 
 @app.get('/journal')
@@ -378,13 +377,13 @@ def journal(token: str | None = None, depuis: str | None = None, limite: int = 5
         rows = db.execute('SELECT donnees FROM journal_parties WHERE fin >= ? '
                           'ORDER BY fin DESC LIMIT ?',
                           (depuis or '', max(1, min(5000, int(limite))))).fetchall()
-    return {'joueur': 'Toulousain test', 'version': VERSION_BOT,
+    return {'joueur': 'Toulousain', 'version': VERSION_BOT,
             'parties': [json.loads(r[0]) for r in rows]}
 
 
 @app.get('/name')
 def name():
-    return 'Toulousain test'
+    return 'Toulousain'
 
 
 @app.get('/start_game')
