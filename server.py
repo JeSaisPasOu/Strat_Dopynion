@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
@@ -20,7 +21,7 @@ from dopynion.data_model import (
 )
 
 from action import choisir_action
-from achat import achat, cout_carte, monnaie_en_main, priorites_achat
+from achat import achat, cout_carte, monnaie_en_main, ors_maudits_utilises, priorites_achat
 from reaction import (
     confirmer_defausse, choisir_defausse, confirmer_destruction,
     choisir_destruction, choisir_carte_recue,
@@ -31,13 +32,17 @@ from strategie import Contexte, carte, nombre, quantites
 
 logger = logging.getLogger('toulousain')
 logging.basicConfig(level=logging.INFO)
+<<<<<<< HEAD
 app = FastAPI(title='Toulousain - Dopynion V8')
+=======
+app = FastAPI(title='Toulousain test - Dopynion V9')
+>>>>>>> strat
 DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
     str(Path(__file__).with_name('toulousain_etat.sqlite3'))))
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
 # Journal des parties (V8.1) : protège la route /journal si la variable est définie.
 JOURNAL_TOKEN = os.environ.get('TOULOUSAIN_JOURNAL_TOKEN')
-VERSION_BOT = 'V8'
+VERSION_BOT = 'V9.1'
 
 
 class DopynionResponseBool(BaseModel):
@@ -113,6 +118,7 @@ def _journaliser_play(s, game, player, main, ctx, decision):
             e['scores'] = {str(p.name): int(p.score) for p in game.players}
             e['moi'] = int(player.score)
             e['deck'] = int(ctx.taille)
+            e['stock'] = {_nom(k): int(v) for k, v in quantites(game.stock).items()}
         if s.get('royaume') is None:
             s['royaume'] = sorted(_nom(k) for k in quantites(game.stock))
             s['joueurs'] = [str(p.name) for p in game.players]
@@ -154,7 +160,7 @@ def _transition(game_id, func, *, fresh=False, remove=False):
     Conserver le fichier sur un disque local (pas un répertoire temporaire).
     """
     DATABASE.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DATABASE, timeout=5, isolation_level=None) as db:
+    with closing(sqlite3.connect(DATABASE, timeout=5, isolation_level=None)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS parties (id TEXT PRIMARY KEY, etat TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS journal_parties (id TEXT PRIMARY KEY, '
                    'fin TEXT NOT NULL, donnees TEXT NOT NULL)')
@@ -207,7 +213,11 @@ def _contexte(state, *, main=None, stock=None, player_count=None) -> Contexte:
     else:
         vides = sum(1 for v in supply.values() if int(v) == 0)
     ecart = state.get('ecart_score')
+    hist = state.get('hist_piles') or []
+    ancien = hist[0] if hist else None
     return Contexte(
+        stock_ancien=_decodage(ancien['stock']) if ancien else {},
+        tours_depuis_ancien=(int(state.get('turn', 0)) - int(ancien['t'])) if ancien else 0,
         stock_initial=initial,
         score_relatif_connu=None if ecart is None else float(ecart),
         tour=max(1,int(state.get('turn',1))),
@@ -245,6 +255,12 @@ def _mesurer_stock(state,stock):
             initial[k] = v
     state['stock_initial'] = initial
     state['piles'] = actuel
+    # Un instantané par tour, 8 tours gardés : vitesse récente de vidage.
+    hist = state.setdefault('hist_piles', [])
+    tour = int(state.get('turn', 0))
+    if not hist or hist[-1]['t'] != tour:
+        hist.append({'t': tour, 'stock': actuel})
+        state['hist_piles'] = hist[-9:]
 
 
 def _mesurer_main(state,main):
@@ -262,7 +278,12 @@ def _player(game):
     # La V4 prenait le premier joueur ayant une main non nulle, ce qui peut
     # désigner un adversaire si plusieurs mains sont présentes dans le modèle.
     for p in players:
+<<<<<<< HEAD
         if getattr(p,'name',None)=='Toulousain' and getattr(p,'hand',None) is not None:
+=======
+        # Nom réel côté arbitre : « [https://alves.alwaysdata.net/] Toulousain test (id) ».
+        if 'Toulousain test' in str(getattr(p,'name','')) and getattr(p,'hand',None) is not None:
+>>>>>>> strat
             return p
     hands=[p for p in players if getattr(p,'hand',None) is not None]
     return hands[0] if len(hands)==1 else None
@@ -346,7 +367,11 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
+<<<<<<< HEAD
     return "<html><body><h1>Toulousain - Dopynion V8</h1><a href='/docs'>API</a></body></html>"
+=======
+    return "<html><body><h1>Toulousain test - Dopynion V9.1</h1><a href='/docs'>API</a></body></html>"
+>>>>>>> strat
 
 
 @app.get('/journal')
@@ -359,7 +384,7 @@ def journal(token: str | None = None, depuis: str | None = None, limite: int = 5
     if JOURNAL_TOKEN and token != JOURNAL_TOKEN:
         return JSONResponse(status_code=403, content={'message': 'token invalide'})
     DATABASE.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DATABASE, timeout=5) as db:
+    with closing(sqlite3.connect(DATABASE, timeout=5)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS journal_parties (id TEXT PRIMARY KEY, '
                    'fin TEXT NOT NULL, donnees TEXT NOT NULL)')
         rows = db.execute('SELECT donnees FROM journal_parties WHERE fin >= ? '
@@ -438,6 +463,11 @@ def play(game:Game,game_id:GameIdDependency)->DopynionResponseStr:
                     monnaie_disponible=budget-monnaie_en_main(main),
                     achats_restants=int(s['buys']))
                 if cmd:
+                    # Or maudit dépensé => une Malédiction reçue (pas de hook).
+                    maudits=ors_maudits_utilises(quantites(main),budget,cout_carte(target))
+                    if maudits and nombre(quantites(stock),carte('CURSE'))>0:
+                        _compter(s,'gained',carte('CURSE'),maudits)
+                        _evenement(s,'OR_MAUDIT',target)
                     s['money_remaining']=max(0,budget-cout_carte(target))
                     s['buys']-=1
                     s['phase_achat']=True

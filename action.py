@@ -1,4 +1,5 @@
-"""Adaptateur Action (V8 : + Maître artisan, Marquis, Braconnier, Renouvellement). Le classement dépend de strategie.valeur_action, pas d'une liste fixe."""
+"""Adaptateur Action (V9 : + Maître artisan, Marquis, Braconnier, Renouvellement,
+Récolte (HARVEST), Pie voleuse (MAGPIE), Ville portuaire (PORT)). Le classement dépend de strategie.valeur_action, pas d'une liste fixe."""
 from dataclasses import dataclass
 from dopynion.data_model import CardName
 from strategie import (ACTIONS_CONNUES, CONTINUATIONS, Contexte, est_action,

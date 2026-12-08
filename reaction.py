@@ -1,4 +1,4 @@
-"""Réactions V8 : même moteur de valeur que les achats et les actions."""
+"""Réactions V9 : même moteur de valeur que les achats et les actions."""
 from dataclasses import replace
 from strategie import (Contexte, TRESORS, VICTOIRES, ACTIONS_CONNUES, carte,
                        argent, valeur_action, valeur_achat, valeur_conservation,
@@ -75,7 +75,8 @@ def choisir_monnaie_a_detruire(monnaies, *, tour=1, contexte=None):
     if not monnaies: return carte('COPPER')
     ctx=contexte or Contexte(tour=tour)
     # Mine : privilégie Argent -> Or si la liste donnée par le moteur l'autorise.
-    return max(monnaies, key=lambda c: (c==carte('SILVER'),
+    # Or maudit -> Or : même argent, sans Malédiction. Toujours le premier choix.
+    return max(monnaies, key=lambda c: (c==carte('CURSEDGOLD'), c==carte('SILVER'),
                                          valeur_destruction(c,ctx)))
 
 
