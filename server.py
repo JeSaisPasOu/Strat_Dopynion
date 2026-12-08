@@ -32,11 +32,8 @@ from strategie import Contexte, carte, nombre, quantites
 
 logger = logging.getLogger('toulousain')
 logging.basicConfig(level=logging.INFO)
-<<<<<<< HEAD
-app = FastAPI(title='Toulousain - Dopynion V8')
-=======
-app = FastAPI(title='Toulousain test - Dopynion V9')
->>>>>>> strat
+
+app = FastAPI(title='Toulousain - Dopynion V9')
 DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
     str(Path(__file__).with_name('toulousain_etat.sqlite3'))))
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
@@ -278,12 +275,7 @@ def _player(game):
     # La V4 prenait le premier joueur ayant une main non nulle, ce qui peut
     # désigner un adversaire si plusieurs mains sont présentes dans le modèle.
     for p in players:
-<<<<<<< HEAD
-        if getattr(p,'name',None)=='Toulousain' and getattr(p,'hand',None) is not None:
-=======
-        # Nom réel côté arbitre : « [https://alves.alwaysdata.net/] Toulousain test (id) ».
-        if 'Toulousain test' in str(getattr(p,'name','')) and getattr(p,'hand',None) is not None:
->>>>>>> strat
+        if 'Toulousain' in str(getattr(p,'name','')) and getattr(p,'hand',None) is not None:
             return p
     hands=[p for p in players if getattr(p,'hand',None) is not None]
     return hands[0] if len(hands)==1 else None
@@ -367,11 +359,9 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
-<<<<<<< HEAD
-    return "<html><body><h1>Toulousain - Dopynion V8</h1><a href='/docs'>API</a></body></html>"
-=======
-    return "<html><body><h1>Toulousain test - Dopynion V9.1</h1><a href='/docs'>API</a></body></html>"
->>>>>>> strat
+
+    return "<html><body><h1>Toulousain - Dopynion V9.1</h1><a href='/docs'>API</a></body></html>"
+
 
 
 @app.get('/journal')
