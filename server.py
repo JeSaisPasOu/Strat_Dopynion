@@ -38,7 +38,7 @@ DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
 # Journal des parties (V8.1) : protège la route /journal si la variable est définie.
 JOURNAL_TOKEN = os.environ.get('TOULOUSAIN_JOURNAL_TOKEN')
-VERSION_BOT = 'V9'
+VERSION_BOT = 'V9.1'
 
 
 class DopynionResponseBool(BaseModel):
@@ -114,6 +114,7 @@ def _journaliser_play(s, game, player, main, ctx, decision):
             e['scores'] = {str(p.name): int(p.score) for p in game.players}
             e['moi'] = int(player.score)
             e['deck'] = int(ctx.taille)
+            e['stock'] = {_nom(k): int(v) for k, v in quantites(game.stock).items()}
         if s.get('royaume') is None:
             s['royaume'] = sorted(_nom(k) for k in quantites(game.stock))
             s['joueurs'] = [str(p.name) for p in game.players]
@@ -208,7 +209,11 @@ def _contexte(state, *, main=None, stock=None, player_count=None) -> Contexte:
     else:
         vides = sum(1 for v in supply.values() if int(v) == 0)
     ecart = state.get('ecart_score')
+    hist = state.get('hist_piles') or []
+    ancien = hist[0] if hist else None
     return Contexte(
+        stock_ancien=_decodage(ancien['stock']) if ancien else {},
+        tours_depuis_ancien=(int(state.get('turn', 0)) - int(ancien['t'])) if ancien else 0,
         stock_initial=initial,
         score_relatif_connu=None if ecart is None else float(ecart),
         tour=max(1,int(state.get('turn',1))),
@@ -246,6 +251,12 @@ def _mesurer_stock(state,stock):
             initial[k] = v
     state['stock_initial'] = initial
     state['piles'] = actuel
+    # Un instantané par tour, 8 tours gardés : vitesse récente de vidage.
+    hist = state.setdefault('hist_piles', [])
+    tour = int(state.get('turn', 0))
+    if not hist or hist[-1]['t'] != tour:
+        hist.append({'t': tour, 'stock': actuel})
+        state['hist_piles'] = hist[-9:]
 
 
 def _mesurer_main(state,main):
@@ -263,7 +274,8 @@ def _player(game):
     # La V4 prenait le premier joueur ayant une main non nulle, ce qui peut
     # désigner un adversaire si plusieurs mains sont présentes dans le modèle.
     for p in players:
-        if getattr(p,'name',None)=='Toulousain test' and getattr(p,'hand',None) is not None:
+        # Nom réel côté arbitre : « [https://alves.alwaysdata.net/] Toulousain test (id) ».
+        if 'Toulousain test' in str(getattr(p,'name','')) and getattr(p,'hand',None) is not None:
             return p
     hands=[p for p in players if getattr(p,'hand',None) is not None]
     return hands[0] if len(hands)==1 else None
@@ -347,7 +359,7 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
-    return "<html><body><h1>Toulousain test - Dopynion V9</h1><a href='/docs'>API</a></body></html>"
+    return "<html><body><h1>Toulousain test - Dopynion V9.1</h1><a href='/docs'>API</a></body></html>"
 
 
 @app.get('/journal')

@@ -1,4 +1,4 @@
-"""Moteur de décision commun de Toulousain V9 (règles des réunions 19 et 22).
+"""Moteur de décision commun de Toulousain V9.1 (règles des réunions 19 et 22).
 
 Réunion 22 : Or maudit dans le deck de départ (remplace un Cuivre, vaut 3 mais
 donne une Malédiction quand il est dépensé), Récolte, Pie voleuse, Ville
@@ -111,7 +111,11 @@ PV = {COLONY: 10, PROVINCE: 6, DUCHY: 3, ESTATE: 1, CURSE: -1,
 # ---------------------------------------------------------------------------
 CONVERSION = 0.70          # PV gagnés par pièce supplémentaire et par tirage
 CROISSANCE_DECK = 1.15     # cartes ajoutées au deck par tour (moyenne)
-DUREE_COLONIE = 36         # durée a priori (tours) d'une partie avec Colonies
+DUREE_COLONIE = 36         # (ancien a priori, gardé pour compatibilité)
+# Durée moyenne MESURÉE (journal du 8/12, 103 vraies parties) selon le nombre
+# de joueurs : nos tours jusqu'à la fin de la partie.
+DUREE_REELLE = {2: 75, 3: 55, 4: 50}
+POIDS_VITESSE_RECENTE = 0.7  # vitesse de vidage : récente (8 tours) vs moyenne
 DUREE_CLASSIQUE = 22       # durée a priori sans Colonie (ancienne règle)
 VALEUR_ACHAT_SUPP = 0.35   # pièces équivalentes d'un +1 Achat
 
@@ -196,6 +200,10 @@ class Contexte:
     provinces_adverses_estimees: int = 0
     # Stock observé au premier /play : sert à mesurer la vitesse de vidage.
     stock_initial: Mapping = field(default_factory=dict)
+    # Stock observé environ 8 tours plus tôt et nombre de tours écoulés depuis :
+    # donne la vitesse RÉCENTE de vidage de chaque pile.
+    stock_ancien: Mapping = field(default_factory=dict)
+    tours_depuis_ancien: int = 0
 
     # ----------------------------------------------------------- fin de partie
     @property
@@ -224,6 +232,11 @@ class Contexte:
                 resultat[c] = 0.0
                 continue
             vitesse = max(0, init - reste) / tour
+            if self.stock_ancien and self.tours_depuis_ancien >= 3:
+                avant = nombre(self.stock_ancien, c) if c in self.stock_ancien else reste
+                recente = max(0, avant - reste) / self.tours_depuis_ancien
+                # Une pile qui ne bouge plus ne finira pas la partie de sitôt.
+                vitesse = POIDS_VITESSE_RECENTE * recente + (1 - POIDS_VITESSE_RECENTE) * vitesse
             resultat[c] = reste / vitesse if vitesse > 0 else float('inf')
         return resultat
 
@@ -237,8 +250,10 @@ class Contexte:
         return valeur
 
     def _calcul_horizon(self) -> float:
-        duree = DUREE_COLONIE if self.colonies_en_jeu else DUREE_CLASSIQUE
-        duree -= 2.5 * max(0, self.joueurs_actifs - 2)
+        if self.colonies_en_jeu:
+            duree = DUREE_REELLE.get(self.joueurs_actifs, DUREE_REELLE[4])
+        else:
+            duree = DUREE_CLASSIQUE - 2.5 * max(0, self.joueurs_actifs - 2)
         a_priori = max(3.0, duree - self.tour)
         vides = self._tours_avant_vide()
         if not vides:
@@ -258,9 +273,11 @@ class Contexte:
         nb_vides = sum(1 for p in piles if p == 0)
         if nb_vides >= 2:
             restant = [p for p in piles if p > 0]
-            horizon = min(horizon, restant[0] if restant else 1.0)
-            if any(0 < nombre(self.stock, c) <= 2 for c in self.stock_initial):
-                horizon = min(horizon, 1.5)
+            # Fin = première des piles restantes à se vider, au rythme observé
+            # (V9.1 : plus de « 1,5 tour » automatique dès qu'une pile est
+            # petite : dans les vraies parties, la 3e pile restait souvent
+            # intacte 20 tours et le bot achetait des Domaines pour rien).
+            horizon = min(horizon, max(1.0, restant[0]) if restant else 1.0)
         if 0 < nombre(self.stock, PROVINCE) <= 2:
             horizon = min(horizon, 2.0)
         if self.colonies_en_jeu and 0 < self.colonies <= 2:
@@ -351,6 +368,12 @@ class Contexte:
                 pioche = _PIOCHE.get(_nom(c), 0)
                 extra += n * max(0, pioche - 1) * 5 / d * 0.8
         return 5 + min(6.0, extra)
+
+    @property
+    def croissance(self) -> float:
+        """Cartes ajoutées à notre deck par tour (observé, au moins le modèle)."""
+        depart = sum(DECK_DEPART.values())
+        return max(CROISSANCE_DECK, (self.taille - depart) / max(1, self.tour))
 
     @property
     def economies_ameliorees(self) -> int:
@@ -516,7 +539,7 @@ def valeur_ajout(c, ctx: Contexte) -> float:
     n = ctx.tirages_restants()
     d = ctx.densite
     if c == GARDENS:
-        taille_finale = ctx.taille + CROISSANCE_DECK * ctx.tours_restants
+        taille_finale = ctx.taille + ctx.croissance * ctx.tours_restants
         vp = taille_finale // 10
     elif c == carte('FAIRGROUNDS'):
         vp = 2 * ((len(ctx.deck) + 1) // 5)
@@ -527,7 +550,9 @@ def valeur_ajout(c, ctx: Contexte) -> float:
         q = _collision(ctx)
         v *= (1 - q)
         pv_jeu *= (1 - q)
-    return 10 * vp + 10 * n * (CONVERSION * (v - d) + pv_jeu)
+    # Chaque carte ajoutée augmente de 1/10 PV chacun de nos Jardins.
+    jardins = ctx.copies(GARDENS) if GARDENS is not None else 0
+    return 10 * vp + jardins + 10 * n * (CONVERSION * (v - d) + pv_jeu)
 
 
 def _cartes_mortes(ctx: Contexte) -> int:
