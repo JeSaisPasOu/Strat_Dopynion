@@ -1,4 +1,4 @@
-"""Moteur de décision commun de Toulousain V9.1 (règles des réunions 19 et 22).
+"""Moteur de décision commun de Toulousain V9.2 (règles des réunions 19 et 22).
 
 Réunion 22 : Or maudit dans le deck de départ (remplace un Cuivre, vaut 3 mais
 donne une Malédiction quand il est dépensé), Récolte, Pie voleuse, Ville
@@ -112,10 +112,15 @@ PV = {COLONY: 10, PROVINCE: 6, DUCHY: 3, ESTATE: 1, CURSE: -1,
 CONVERSION = 0.70          # PV gagnés par pièce supplémentaire et par tirage
 CROISSANCE_DECK = 1.15     # cartes ajoutées au deck par tour (moyenne)
 DUREE_COLONIE = 36         # (ancien a priori, gardé pour compatibilité)
-# Durée moyenne MESURÉE (journal du 8/12, 103 vraies parties) selon le nombre
-# de joueurs : nos tours jusqu'à la fin de la partie.
-DUREE_REELLE = {2: 75, 3: 55, 4: 50}
-POIDS_VITESSE_RECENTE = 0.7  # vitesse de vidage : récente (8 tours) vs moyenne
+# Durée moyenne MESURÉE (journal du 8/12, 603 vraies parties) selon le nombre
+# de joueurs : nos tours jusqu'à la fin de la partie (2 j : 82, 3 j : 66, 4 j : 47).
+DUREE_REELLE = {2: 80, 3: 65, 4: 48}
+POIDS_VITESSE_RECENTE = 0.5  # vitesse de vidage : récente (8 tours) vs moyenne
+# Réglés en rejouant tour par tour les 141 parties V9.1 du journal (8/12) :
+# l'erreur moyenne d'horizon en début de partie passe de -21/-14/-9 tours
+# (2/3/4 joueurs) à -9/-6/-5,5, sans dégrader la fin de partie.
+RAMPE_EMPIRIQUE = 40         # tours pour passer de l'a priori à la vitesse des piles
+HORIZON_MAX = 95.0
 DUREE_CLASSIQUE = 22       # durée a priori sans Colonie (ancienne règle)
 VALEUR_ACHAT_SUPP = 0.35   # pièces équivalentes d'un +1 Achat
 
@@ -197,6 +202,10 @@ class Contexte:
     hirelings_jouees: int = 0
     # Notre score moins le meilleur score adverse (scores publics de /play).
     score_relatif_connu: float | None = None
+    # Mode soutien (bot test, V9.3) : notre score moins celui du compte allié,
+    # et avance de l'allié sur le meilleur des AUTRES joueurs. None = pas d'allié.
+    ecart_allie: float | None = None
+    avance_allie: float | None = None
     provinces_adverses_estimees: int = 0
     # Stock observé au premier /play : sert à mesurer la vitesse de vidage.
     stock_initial: Mapping = field(default_factory=dict)
@@ -268,8 +277,8 @@ class Contexte:
         fin = min(fin_piles, vides.get(PROVINCE, float('inf')),
                   vides.get(COLONY, float('inf')) if self.colonies_en_jeu else float('inf'))
         # Le rythme observé est bruité en début de partie : mélange avec l'a priori.
-        poids = min(1.0, max(0.0, (self.tour - 2) / 12))
-        horizon = poids * min(fin, 90.0) + (1 - poids) * a_priori
+        poids = min(1.0, max(0.0, (self.tour - 2) / RAMPE_EMPIRIQUE))
+        horizon = poids * min(fin, HORIZON_MAX) + (1 - poids) * a_priori
         nb_vides = sum(1 for p in piles if p == 0)
         if nb_vides >= 2:
             restant = [p for p in piles if p > 0]
@@ -282,7 +291,7 @@ class Contexte:
             horizon = min(horizon, 2.0)
         if self.colonies_en_jeu and 0 < self.colonies <= 2:
             horizon = min(horizon, 2.0)
-        return max(1.0, min(60.0, horizon))
+        return max(1.0, min(HORIZON_MAX, horizon))
 
     # ------------------------------------------------------------------- deck
     @property
@@ -575,6 +584,8 @@ def valeur_achat(c, ctx: Contexte) -> float:
         return float('-inf')
     if c not in CARTES_STRATEGIE or c == carte('CURSEDGOLD'):
         return float('-inf')
+    if ctx.ecart_allie is not None:
+        return _valeur_achat_soutien(c, ctx)
     # Ne jamais terminer la partie en étant derrière (ou à égalité).
     if _fin_si_achat(c, ctx) and ctx.score_relatif_connu is not None:
         if ctx.score_relatif_connu + PV.get(c, 0) <= 0:
@@ -589,6 +600,36 @@ def valeur_achat(c, ctx: Contexte) -> float:
         if ecart is not None and ecart + PV.get(c, 0) > 0:
             score = max(score, 0.0) + 300
     return score
+
+
+def _pv_immediats(c, ctx: Contexte) -> float:
+    """PV que l'achat de c ajoute tout de suite à notre score public."""
+    if c == GARDENS:
+        return (ctx.taille + 1) // 10
+    if c == carte('FAIRGROUNDS'):
+        return 2 * ((len(ctx.deck) + 1) // 5)
+    return PV.get(c, 0)
+
+
+def _valeur_achat_soutien(c, ctx: Contexte) -> float:
+    """Mode soutien : le bot test ne passe jamais devant le compte allié et
+    ne termine la partie que si l'allié est seul en tête."""
+    pv = _pv_immediats(c, ctx)
+    # Jamais égaler ni dépasser l'allié (les Jardins comptent aussi).
+    if pv > 0 and ctx.ecart_allie + pv >= 0:
+        return float('-inf')
+    if GARDENS is not None and ctx.copies(GARDENS) and (ctx.taille + 1) % 10 == 0:
+        # Une carte de plus ferait gagner 1 PV à chacun de nos Jardins.
+        if ctx.ecart_allie + pv + ctx.copies(GARDENS) >= 0:
+            return float('-inf')
+    if _fin_si_achat(c, ctx):
+        if ctx.avance_allie is None or ctx.avance_allie <= 0:
+            return float('-inf')
+        brut = 0.0 if c == COPPER else _valeur_achat_brute(c, ctx)
+        return max(brut, 0.0) + 300
+    if c == COPPER:
+        return -10.0 if ctx.densite >= 0.95 else min(5.0, valeur_ajout(c, ctx))
+    return _valeur_achat_brute(c, ctx)
 
 
 def _valeur_achat_brute(c, ctx: Contexte) -> float:

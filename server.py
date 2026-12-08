@@ -38,7 +38,10 @@ DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
 # Journal des parties (V8.1) : protège la route /journal si la variable est définie.
 JOURNAL_TOKEN = os.environ.get('TOULOUSAIN_JOURNAL_TOKEN')
-VERSION_BOT = 'V9.1'
+VERSION_BOT = 'V9.3'
+# Mode soutien (V9.3) : si un joueur dont le nom contient ce texte est dans la
+# partie (et que ce n'est pas nous), le bot le laisse gagner. Vide = désactivé.
+ALLIE = os.environ.get('TOULOUSAIN_ALLIE', 'befre.alwaysdata.net').strip()
 
 
 class DopynionResponseBool(BaseModel):
@@ -216,6 +219,8 @@ def _contexte(state, *, main=None, stock=None, player_count=None) -> Contexte:
         tours_depuis_ancien=(int(state.get('turn', 0)) - int(ancien['t'])) if ancien else 0,
         stock_initial=initial,
         score_relatif_connu=None if ecart is None else float(ecart),
+        ecart_allie=None if state.get('ecart_allie') is None else float(state['ecart_allie']),
+        avance_allie=None if state.get('avance_allie') is None else float(state['avance_allie']),
         tour=max(1,int(state.get('turn',1))),
         stock=supply,
         main=hand,
@@ -293,6 +298,23 @@ def _ecart_score(game, player):
         return None
 
 
+def _ecarts_allie(game, player):
+    """(notre score - score allié, score allié - meilleur autre) ou (None, None)."""
+    try:
+        if not ALLIE or ALLIE in str(player.name):
+            return None, None
+        allies = [p for p in game.players if p is not player and ALLIE in str(p.name)]
+        if not allies:
+            return None, None
+        allie = int(allies[0].score)
+        autres = [int(p.score) for p in game.players if p is not player
+                  and p is not allies[0] and not getattr(p, 'eliminated', False)]
+        avance = allie - max(autres) if autres else float(allie)
+        return int(player.score) - allie, avance
+    except (AttributeError, TypeError, ValueError):
+        return None, None
+
+
 def _joueurs(game):
     players=list(getattr(game,'players',None) or [])
     return max(2,sum(1 for p in players if not any(
@@ -359,7 +381,7 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
-    return "<html><body><h1>Toulousain test - Dopynion V9.1</h1><a href='/docs'>API</a></body></html>"
+    return "<html><body><h1>Toulousain test - Dopynion V9.3</h1><a href='/docs'>API</a></body></html>"
 
 
 @app.get('/journal')
@@ -416,6 +438,7 @@ def play(game:Game,game_id:GameIdDependency)->DopynionResponseStr:
     def change(s):
         s['joueurs_actifs']=_joueurs(game)
         s['ecart_score']=_ecart_score(game,player)
+        s['ecart_allie'],s['avance_allie']=_ecarts_allie(game,player)
         s['resolution']=None
         s['plan_artificer']=None
         _mesurer_stock(s,stock)
