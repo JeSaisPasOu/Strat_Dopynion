@@ -85,6 +85,7 @@ ESTATE = carte('ESTATE')
 DUCHY = carte('DUCHY')
 PROVINCE = carte('PROVINCE')
 GARDENS = carte('GARDENS')
+FAIRGROUNDS = carte('FAIRGROUNDS')
 
 # Les noms optionnels sont récupérés dynamiquement : pas d'AttributeError sur
 # une ancienne version de la bibliothèque.
@@ -98,7 +99,7 @@ ACTIONS_CONNUES = unique(*CONTINUATIONS, CHAPEL, MINE, MONEYLENDER, REMODEL, REM
     carte('MAGNATE'), carte('ADVENTURER'), carte('BUREAUCRAT'), HARVEST,
     carte('WORKSHOP'), carte('CHANCELLOR'), carte('WOODCUTTER'), FEAST)
 TERMINALES = tuple(c for c in ACTIONS_CONNUES if c not in CONTINUATIONS)
-VICTOIRES = unique(COLONY, PROVINCE, DUCHY, ESTATE, GARDENS, carte('FAIRGROUNDS'))
+VICTOIRES = unique(COLONY, PROVINCE, DUCHY, ESTATE, GARDENS, FAIRGROUNDS)
 TRESORS = unique(COPPER, SILVER, GOLD, PLATINUM, CURSEDGOLD)
 CARTES_STRATEGIE = unique(*VICTOIRES, *TRESORS, *ACTIONS_CONNUES)
 MORTES = unique(*VICTOIRES, CURSE)
@@ -543,6 +544,37 @@ def cout_malediction(ctx: Contexte) -> float:
     return 10 * (1 + n * CONVERSION * ctx.densite)
 
 
+def noms_distincts(ctx: Contexte) -> int:
+    """Noms de cartes différents possédés (le moteur compte aussi les cartes en jeu)."""
+    noms = set(ctx.deck)
+    if HIRELING is not None and ctx.acquis(HIRELING) > 0:
+        noms.add(HIRELING)  # les Hirelings jouées restent en jeu
+    return len(noms)
+
+
+def valeur_champ_de_foire(ctx: Contexte) -> int:
+    """PV d'un Champ de foire de plus : 2 PV par tranche de 5 noms différents
+    (le Champ de foire compte lui-même comme un nom)."""
+    d = noms_distincts(ctx) + (0 if ctx.copies(FAIRGROUNDS) else 1)
+    return 2 * (d // 5)
+
+
+def bonus_nouveau_nom(c, ctx: Contexte) -> int:
+    """PV gagnés par nos Champs de foire si c est un nom de carte nouveau."""
+    if FAIRGROUNDS is None or not ctx.copies(FAIRGROUNDS) or ctx.copies(c):
+        return 0
+    d = noms_distincts(ctx)
+    return 2 * ctx.copies(FAIRGROUNDS) * ((d + 1) // 5 - d // 5)
+
+
+def malus_nom_perdu(c, ctx: Contexte) -> int:
+    """PV perdus par nos Champs de foire si on détruit la dernière copie de c."""
+    if FAIRGROUNDS is None or not ctx.copies(FAIRGROUNDS) or ctx.copies(c) != 1:
+        return 0
+    d = noms_distincts(ctx)
+    return 2 * ctx.copies(FAIRGROUNDS) * (d // 5 - (d - 1) // 5)
+
+
 def valeur_ajout(c, ctx: Contexte) -> float:
     """Valeur (10 points = 1 PV) d'ajouter une copie de c au deck."""
     n = ctx.tirages_restants()
@@ -550,8 +582,8 @@ def valeur_ajout(c, ctx: Contexte) -> float:
     if c == GARDENS:
         taille_finale = ctx.taille + ctx.croissance * ctx.tours_restants
         vp = taille_finale // 10
-    elif c == carte('FAIRGROUNDS'):
-        vp = 2 * ((len(ctx.deck) + 1) // 5)
+    elif c == FAIRGROUNDS:
+        vp = valeur_champ_de_foire(ctx)
     else:
         vp = PV.get(c, 0)
     v, pv_jeu = apport_par_tirage(c, ctx)
@@ -561,7 +593,9 @@ def valeur_ajout(c, ctx: Contexte) -> float:
         pv_jeu *= (1 - q)
     # Chaque carte ajoutée augmente de 1/10 PV chacun de nos Jardins.
     jardins = ctx.copies(GARDENS) if GARDENS is not None else 0
-    return 10 * vp + jardins + 10 * n * (CONVERSION * (v - d) + pv_jeu)
+    # Champ de foire : un NOUVEAU nom de carte peut faire passer un palier de 5.
+    foire = 10 * bonus_nouveau_nom(c, ctx) if c != FAIRGROUNDS else 0
+    return 10 * vp + jardins + foire + 10 * n * (CONVERSION * (v - d) + pv_jeu)
 
 
 def _cartes_mortes(ctx: Contexte) -> int:
@@ -606,9 +640,9 @@ def _pv_immediats(c, ctx: Contexte) -> float:
     """PV que l'achat de c ajoute tout de suite à notre score public."""
     if c == GARDENS:
         return (ctx.taille + 1) // 10
-    if c == carte('FAIRGROUNDS'):
-        return 2 * ((len(ctx.deck) + 1) // 5)
-    return PV.get(c, 0)
+    if c == FAIRGROUNDS:
+        return valeur_champ_de_foire(ctx)
+    return PV.get(c, 0) + bonus_nouveau_nom(c, ctx)
 
 
 def _valeur_achat_soutien(c, ctx: Contexte) -> float:
@@ -779,6 +813,13 @@ def valeur_action(c, ctx: Contexte) -> float:
 
 def valeur_destruction(c, ctx: Contexte) -> float:
     """Gain marginal à détruire c (positif = souhaitable), sans perdre l'économie."""
+    perte = 10 * malus_nom_perdu(c, ctx)
+    if perte:
+        return _valeur_destruction_base(c, ctx) - perte
+    return _valeur_destruction_base(c, ctx)
+
+
+def _valeur_destruction_base(c, ctx: Contexte) -> float:
     if c == CURSE: return 100.0
     if c == ESTATE:
         return 64.0 if ctx.tours_restants > 6 else -40.0

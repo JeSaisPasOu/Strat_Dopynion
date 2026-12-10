@@ -38,7 +38,7 @@ DATABASE = Path(os.environ.get('TOULOUSAIN_STATE_DB',
 DECISIONS_LOG = os.environ.get('TOULOUSAIN_DECISIONS_LOG')
 # Journal des parties (V8.1) : protège la route /journal si la variable est définie.
 JOURNAL_TOKEN = os.environ.get('TOULOUSAIN_JOURNAL_TOKEN')
-VERSION_BOT = 'V9.3'
+VERSION_BOT = 'V9.4'
 # Mode soutien (V9.3) : si un joueur dont le nom contient ce texte est dans la
 # partie (et que ce n'est pas nous), le bot le laisse gagner. Vide = désactivé.
 ALLIE = os.environ.get('TOULOUSAIN_ALLIE', 'befre.alwaysdata.net').strip()
@@ -381,7 +381,7 @@ def unknown_exception_handler(_request:Request,exc:Exception):
 
 @app.get('/',response_class=HTMLResponse)
 def root():
-    return "<html><body><h1>Toulousain test - Dopynion V9.3</h1><a href='/docs'>API</a></body></html>"
+    return "<html><body><h1>Toulousain test - Dopynion V9.4</h1><a href='/docs'>API</a></body></html>"
 
 
 @app.get('/journal')
