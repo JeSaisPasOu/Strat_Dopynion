@@ -1,41 +1,3 @@
-"""Moteur de décision commun de Toulousain V9.2 (règles des réunions 19 et 22).
-
-Réunion 22 : Or maudit dans le deck de départ (remplace un Cuivre, vaut 3 mais
-donne une Malédiction quand il est dépensé), Récolte, Pie voleuse, Ville
-portuaire. Le moteur dépense l'Or maudit EN DERNIER : il ne coûte une
-Malédiction que si l'achat en a besoin, ce que le bot évalue à chaque achat.
-
-
-Changements de règles pris en compte :
-  * piles Victoire (Domaine, Duché, Province, Colonie) et Malédictions x5 ;
-  * Colonie (coût 11, 10 PV) : vider sa pile termine la partie ;
-  * nouvelles cartes Royaume : Maître artisan (ARTIFICER), Marquis (MARQUIS),
-    Braconnier (POACHER), Renouvellement (REMAKE).
-
-Principe de la stratégie V8 : chaque achat est évalué en « points » (10 points
-= 1 point de victoire) avec un modèle simple d'espérance :
-
-    valeur = 10 * PV(carte)
-           + 10 * tirages_restants * (C * (apport_par_tirage - densité_deck)
-                                      + PV_par_jeu)
-
-- ``tirages_restants`` : nombre de fois où la carte achetée reviendra en main
-  d'ici la fin estimée de la partie (dépend de la taille du deck et de
-  l'horizon) ;
-- ``apport_par_tirage`` : pièces équivalentes apportées quand la carte est en
-  main (un Or = 3, un Laboratoire = 2 cartes piochées, un Domaine = 0...) ;
-- ``densité_deck`` : pièces moyennes d'une carte du deck (ce que la nouvelle
-  carte « remplace ») ;
-- ``C`` : conversion pièces -> PV.
-
-Conséquence : en début de partie longue (beaucoup de tirages restants) l'Or,
-le Platine et les bonnes cartes moteur dominent ; quand l'horizon se
-rapproche, les Colonies puis les Provinces / Duchés deviennent les meilleurs
-achats. L'horizon est estimé à partir de la vitesse de vidage des piles.
-
-Le deck est ESTIMÉ à partir du deck initial, des achats, des gains et des
-destructions observés ; les cartes adverses ne sont pas inventées.
-"""
 from __future__ import annotations
 
 from collections import Counter
@@ -85,6 +47,7 @@ ESTATE = carte('ESTATE')
 DUCHY = carte('DUCHY')
 PROVINCE = carte('PROVINCE')
 GARDENS = carte('GARDENS')
+FAIRGROUNDS = carte('FAIRGROUNDS')
 
 # Les noms optionnels sont récupérés dynamiquement : pas d'AttributeError sur
 # une ancienne version de la bibliothèque.
@@ -98,7 +61,7 @@ ACTIONS_CONNUES = unique(*CONTINUATIONS, CHAPEL, MINE, MONEYLENDER, REMODEL, REM
     carte('MAGNATE'), carte('ADVENTURER'), carte('BUREAUCRAT'), HARVEST,
     carte('WORKSHOP'), carte('CHANCELLOR'), carte('WOODCUTTER'), FEAST)
 TERMINALES = tuple(c for c in ACTIONS_CONNUES if c not in CONTINUATIONS)
-VICTOIRES = unique(COLONY, PROVINCE, DUCHY, ESTATE, GARDENS, carte('FAIRGROUNDS'))
+VICTOIRES = unique(COLONY, PROVINCE, DUCHY, ESTATE, GARDENS, FAIRGROUNDS)
 TRESORS = unique(COPPER, SILVER, GOLD, PLATINUM, CURSEDGOLD)
 CARTES_STRATEGIE = unique(*VICTOIRES, *TRESORS, *ACTIONS_CONNUES)
 MORTES = unique(*VICTOIRES, CURSE)
@@ -202,6 +165,10 @@ class Contexte:
     hirelings_jouees: int = 0
     # Notre score moins le meilleur score adverse (scores publics de /play).
     score_relatif_connu: float | None = None
+    # Mode soutien (bot test, V9.3) : notre score moins celui du compte allié,
+    # et avance de l'allié sur le meilleur des AUTRES joueurs. None = pas d'allié.
+    ecart_allie: float | None = None
+    avance_allie: float | None = None
     provinces_adverses_estimees: int = 0
     # Stock observé au premier /play : sert à mesurer la vitesse de vidage.
     stock_initial: Mapping = field(default_factory=dict)
@@ -539,6 +506,37 @@ def cout_malediction(ctx: Contexte) -> float:
     return 10 * (1 + n * CONVERSION * ctx.densite)
 
 
+def noms_distincts(ctx: Contexte) -> int:
+    """Noms de cartes différents possédés (le moteur compte aussi les cartes en jeu)."""
+    noms = set(ctx.deck)
+    if HIRELING is not None and ctx.acquis(HIRELING) > 0:
+        noms.add(HIRELING)  # les Hirelings jouées restent en jeu
+    return len(noms)
+
+
+def valeur_champ_de_foire(ctx: Contexte) -> int:
+    """PV d'un Champ de foire de plus : 2 PV par tranche de 5 noms différents
+    (le Champ de foire compte lui-même comme un nom)."""
+    d = noms_distincts(ctx) + (0 if ctx.copies(FAIRGROUNDS) else 1)
+    return 2 * (d // 5)
+
+
+def bonus_nouveau_nom(c, ctx: Contexte) -> int:
+    """PV gagnés par nos Champs de foire si c est un nom de carte nouveau."""
+    if FAIRGROUNDS is None or not ctx.copies(FAIRGROUNDS) or ctx.copies(c):
+        return 0
+    d = noms_distincts(ctx)
+    return 2 * ctx.copies(FAIRGROUNDS) * ((d + 1) // 5 - d // 5)
+
+
+def malus_nom_perdu(c, ctx: Contexte) -> int:
+    """PV perdus par nos Champs de foire si on détruit la dernière copie de c."""
+    if FAIRGROUNDS is None or not ctx.copies(FAIRGROUNDS) or ctx.copies(c) != 1:
+        return 0
+    d = noms_distincts(ctx)
+    return 2 * ctx.copies(FAIRGROUNDS) * (d // 5 - (d - 1) // 5)
+
+
 def valeur_ajout(c, ctx: Contexte) -> float:
     """Valeur (10 points = 1 PV) d'ajouter une copie de c au deck."""
     n = ctx.tirages_restants()
@@ -546,8 +544,8 @@ def valeur_ajout(c, ctx: Contexte) -> float:
     if c == GARDENS:
         taille_finale = ctx.taille + ctx.croissance * ctx.tours_restants
         vp = taille_finale // 10
-    elif c == carte('FAIRGROUNDS'):
-        vp = 2 * ((len(ctx.deck) + 1) // 5)
+    elif c == FAIRGROUNDS:
+        vp = valeur_champ_de_foire(ctx)
     else:
         vp = PV.get(c, 0)
     v, pv_jeu = apport_par_tirage(c, ctx)
@@ -557,7 +555,9 @@ def valeur_ajout(c, ctx: Contexte) -> float:
         pv_jeu *= (1 - q)
     # Chaque carte ajoutée augmente de 1/10 PV chacun de nos Jardins.
     jardins = ctx.copies(GARDENS) if GARDENS is not None else 0
-    return 10 * vp + jardins + 10 * n * (CONVERSION * (v - d) + pv_jeu)
+    # Champ de foire : un NOUVEAU nom de carte peut faire passer un palier de 5.
+    foire = 10 * bonus_nouveau_nom(c, ctx) if c != FAIRGROUNDS else 0
+    return 10 * vp + jardins + foire + 10 * n * (CONVERSION * (v - d) + pv_jeu)
 
 
 def _cartes_mortes(ctx: Contexte) -> int:
@@ -580,6 +580,12 @@ def valeur_achat(c, ctx: Contexte) -> float:
         return float('-inf')
     if c not in CARTES_STRATEGIE or c == carte('CURSEDGOLD'):
         return float('-inf')
+    if ctx.ecart_allie is not None and not (ctx.avance_allie is not None
+                                            and ctx.avance_allie < 0):
+        # Soutien seulement si l'allié est en tête (ou à égalité) face aux AUTRES.
+        # S'il est dépassé par un tiers, on joue pour gagner nous-mêmes :
+        # mieux vaut un Toulousain premier qu'un adversaire.
+        return _valeur_achat_soutien(c, ctx)
     # Ne jamais terminer la partie en étant derrière (ou à égalité).
     if _fin_si_achat(c, ctx) and ctx.score_relatif_connu is not None:
         if ctx.score_relatif_connu + PV.get(c, 0) <= 0:
@@ -594,6 +600,36 @@ def valeur_achat(c, ctx: Contexte) -> float:
         if ecart is not None and ecart + PV.get(c, 0) > 0:
             score = max(score, 0.0) + 300
     return score
+
+
+def _pv_immediats(c, ctx: Contexte) -> float:
+    """PV que l'achat de c ajoute tout de suite à notre score public."""
+    if c == GARDENS:
+        return (ctx.taille + 1) // 10
+    if c == FAIRGROUNDS:
+        return valeur_champ_de_foire(ctx)
+    return PV.get(c, 0) + bonus_nouveau_nom(c, ctx)
+
+
+def _valeur_achat_soutien(c, ctx: Contexte) -> float:
+    """Mode soutien : le bot test ne passe jamais devant le compte allié et
+    ne termine la partie que si l'allié est seul en tête."""
+    pv = _pv_immediats(c, ctx)
+    # Jamais égaler ni dépasser l'allié (les Jardins comptent aussi).
+    if pv > 0 and ctx.ecart_allie + pv >= 0:
+        return float('-inf')
+    if GARDENS is not None and ctx.copies(GARDENS) and (ctx.taille + 1) % 10 == 0:
+        # Une carte de plus ferait gagner 1 PV à chacun de nos Jardins.
+        if ctx.ecart_allie + pv + ctx.copies(GARDENS) >= 0:
+            return float('-inf')
+    if _fin_si_achat(c, ctx):
+        if ctx.avance_allie is None or ctx.avance_allie <= 0:
+            return float('-inf')
+        brut = 0.0 if c == COPPER else _valeur_achat_brute(c, ctx)
+        return max(brut, 0.0) + 300
+    if c == COPPER:
+        return -10.0 if ctx.densite >= 0.95 else min(5.0, valeur_ajout(c, ctx))
+    return _valeur_achat_brute(c, ctx)
 
 
 def _valeur_achat_brute(c, ctx: Contexte) -> float:
@@ -743,6 +779,13 @@ def valeur_action(c, ctx: Contexte) -> float:
 
 def valeur_destruction(c, ctx: Contexte) -> float:
     """Gain marginal à détruire c (positif = souhaitable), sans perdre l'économie."""
+    perte = 10 * malus_nom_perdu(c, ctx)
+    if perte:
+        return _valeur_destruction_base(c, ctx) - perte
+    return _valeur_destruction_base(c, ctx)
+
+
+def _valeur_destruction_base(c, ctx: Contexte) -> float:
     if c == CURSE: return 100.0
     if c == ESTATE:
         return 64.0 if ctx.tours_restants > 6 else -40.0
